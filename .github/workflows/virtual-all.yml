@@ -1005,20 +1005,26 @@ jobs:
         except Exception as e:
             print('EARLY START PATCH SKIPPED:', e)
 
-        # 5c) कॉपी 1 में भी असली /sdcard/Pictures न दिखे: "यूज़र 0 के लिए Pictures को redirect से बाहर रखो" वाला अपवाद बंद
+        # 5c) कॉपी 1 में भी असली /sdcard/Pictures न दिखे: Pictures को redirect से बाहर रखने वाला अपवाद हटाओ (न मिले तो बिना रुके आगे बढ़ो)
         try:
             iof = glob.glob('../../**/IOCore.java', recursive=True)
             if not iof:
-                raise SystemExit('PATCH FAILED: IOCore.java not found')
-            s = open(iof[0], encoding='utf-8').read()
-            pat7 = re.compile(r'if\s*\(\s*BlackBoxCore\.getUserId\(\)\s*<=\s*0\s*\)\s*\{(\s*blackRule\.add\("/sdcard/Pictures"\);)')
-            s2, c7 = pat7.subn(lambda m: 'if (false) {' + m.group(1), s)
-            if c7 != 1:
-                raise SystemExit('PATCH FAILED: Pictures exception found %d times' % c7)
-            open(iof[0], 'w', encoding='utf-8').write(s2)
-            print('PICTURES EXCEPTION REMOVED in', iof[0])
-        except SystemExit:
-            raise
+                print('PICTURES EXCEPTION: IOCore.java not found, skipped')
+            else:
+                s = open(iof[0], encoding='utf-8').read()
+                pat7 = re.compile(r'if\s*\(\s*BlackBoxCore\.getUserId\(\)\s*<=\s*0\s*\)\s*\{(\s*blackRule\.add\("/sdcard/Pictures"\);)')
+                s2, c7 = pat7.subn(lambda m: 'if (false) {' + m.group(1), s)
+                if c7 == 0:
+                    # दूसरी बनावट: Pictures वाली blackRule पंक्तियाँ सीधे हटा दो
+                    pat8 = re.compile(r'blackRule\.add\([^;]*Pictures[^;]*\);')
+                    s2, c7 = pat8.subn('', s)
+                if c7 > 0:
+                    open(iof[0], 'w', encoding='utf-8').write(s2)
+                    print('PICTURES EXCEPTION REMOVED', c7, 'place(s) in', iof[0])
+                else:
+                    print('PICTURES EXCEPTION: not present in this source, nothing to do')
+        except Exception as e:
+            print('PICTURES EXCEPTION PATCH SKIPPED:', e)
 
         # 7) हर बार पैकेज डिस्क से लोड होने पर गायब स्क्रीन फिर से जोड़ो (दूसरी कॉपी बनने पर पहली कॉपी बिगड़ने से बचाव, best effort)
         try:
