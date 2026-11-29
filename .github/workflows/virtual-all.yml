@@ -1005,6 +1005,21 @@ jobs:
         except Exception as e:
             print('EARLY START PATCH SKIPPED:', e)
 
+        # 5c) कॉपी 1 में भी असली /sdcard/Pictures न दिखे: "यूज़र 0 के लिए Pictures को redirect से बाहर रखो" वाला अपवाद बंद
+        try:
+            iof = glob.glob('../../**/IOCore.java', recursive=True)
+            if not iof:
+                raise SystemExit('PATCH FAILED: IOCore.java not found')
+            s = open(iof[0], encoding='utf-8').read()
+            pat7 = re.compile(r'if\s*\(\s*BlackBoxCore\.getUserId\(\)\s*<=\s*0\s*\)\s*\{(\s*blackRule\.add\("/sdcard/Pictures"\);)')
+            s2, c7 = pat7.subn(lambda m: 'if (false) {' + m.group(1), s)
+            if c7 != 1:
+                raise SystemExit('PATCH FAILED: Pictures exception found %d times' % c7)
+            open(iof[0], 'w', encoding='utf-8').write(s2)
+            print('PICTURES EXCEPTION REMOVED in', iof[0])
+        except SystemExit:
+            raise
+
         # 7) हर बार पैकेज डिस्क से लोड होने पर गायब स्क्रीन फिर से जोड़ो (दूसरी कॉपी बनने पर पहली कॉपी बिगड़ने से बचाव, best effort)
         try:
             stp = '../../core/system/pm/Settings.java'
@@ -1534,6 +1549,28 @@ jobs:
                 }
             }
 
+            // पुरानी कॉपी की बची हुई बैकग्राउंड प्रोसेस (वर्चुअल ऐप की :p0, :p1 ... प्रोसेस) पक्का मार दो और मरने तक रुको,
+            // वरना अगली कॉपी मरती हुई प्रोसेस में खुलकर तुरंत बंद हो जाती है
+            fun killGuestProcesses(ctx: android.content.Context) {
+                try {
+                    val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                    val re = Regex("^" + Regex.escape(ctx.packageName) + ":p\\d+$")
+                    val deadline = System.currentTimeMillis() + 3000
+                    var killedAny = false
+                    while (true) {
+                        val procs = (am.runningAppProcesses ?: emptyList()).filter { re.matches(it.processName) }
+                        if (procs.isEmpty()) break
+                        for (pr in procs) {
+                            try { android.os.Process.killProcess(pr.pid); killedAny = true } catch (e: Throwable) { }
+                        }
+                        if (System.currentTimeMillis() > deadline) break
+                        Thread.sleep(150)
+                    }
+                    if (killedAny) Thread.sleep(400)
+                } catch (e: Throwable) {
+                }
+            }
+
             // कॉपी की बची हुई वर्चुअल विंडो (proxy स्क्रीन) रिसेंट्स से हटाओ
             fun closeProxyTasks(ctx: android.content.Context) {
                 try {
@@ -1577,6 +1614,7 @@ jobs:
                         try {
                             OpenLock.closeProxyTasks(appCtx)
                             BlackBoxCore.get().stopPackage(pkg, userId)
+                            OpenLock.killGuestProcesses(appCtx)
                             Thread.sleep(250)
                         } catch (e: Throwable) {
                         }
@@ -1685,6 +1723,7 @@ jobs:
                             for (p in all) {
                                 try { BlackBoxCore.get().stopPackage(p, c) } catch (e: Throwable) { }
                             }
+                            OpenLock.killGuestProcesses(appCtx)
                             OpenLock.closeProxyTasks(appCtx)
                         } catch (e: Throwable) {
                         }
@@ -2005,6 +2044,7 @@ jobs:
                         try {
                             OpenLock.closeProxyTasks(applicationContext)
                             BlackBoxCore.get().stopPackage(app.packageName, copy)
+                            OpenLock.killGuestProcesses(applicationContext)
                             Thread.sleep(250)
                         } catch (e: Throwable) {
                         }
