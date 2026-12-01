@@ -3498,7 +3498,11 @@ jobs:
       run: |
         AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
         echo "===== sdk versions ====="
-        "$AAPT2" dump badging "$GITHUB_WORKSPACE/out/app-debug.apk" | grep -E "^sdkVersion|^targetSdkVersion" || true
+        "$AAPT2" dump badging "$GITHUB_WORKSPACE/out/app-debug.apk" | grep -E "^sdkVersion|^targetSdkVersion|^native-code|^uses-feature|^uses-library|^uses-native-library|^compatible-screens|^supports-screens" || true
+        echo "===== NewBlackbox commit (इसे भेजें) ====="
+        git -C "$RUNNER_TEMP/bb" log -1 --format="%H %ad %s" || true
+        echo "===== APK size ====="
+        ls -la "$GITHUB_WORKSPACE/out/app-debug.apk"
         echo "===== permissions ====="
         "$AAPT2" dump permissions "$GITHUB_WORKSPACE/out/app-debug.apk" | head -120 || true
 
