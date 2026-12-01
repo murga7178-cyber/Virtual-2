@@ -1682,7 +1682,10 @@ jobs:
                     "🧩 Google Play Services जोड़ें (प्रयोग)",
                     "⚙️ अनुमतियाँ दें (माइक, कैमरा, लोकेशन...)",
                     "🧯 क्रैश का रिकॉर्ड देखें",
-                    "📋 Logcat देखें / Copy करें (बंद होने की वजह)"
+                    "📋 Logcat देखें / Copy करें (बंद होने की वजह)",
+                    "🧹 डेटा साफ़ करें (ID/लॉगिन बचाकर)",
+                    "🛠 कॉपी रिपेयर (खुलकर बंद हो रही कॉपी)",
+                    "📊 स्टोरेज: किस कॉपी में कितना"
                 )
                 AlertDialog.Builder(this)
                     .setTitle(app.name)
@@ -1699,6 +1702,9 @@ jobs:
                             )
                             7 -> showCrashLog()
                             8 -> showLogcat()
+                            9 -> showCleanMenu(app)
+                            10 -> showRepairMenu(app)
+                            11 -> showStorage(app)
                         }
                     }
                     .setNegativeButton("बंद करें", null)
@@ -2070,6 +2076,257 @@ jobs:
                 } catch (e: Throwable) {
                     Pair(null, r.toString())
                 }
+            }
+
+            // ===== डेटा साफ़ (ID/लॉगिन बचाकर) और कॉपी रिपेयर =====
+            private fun fmt(b: Long): String = CopyMaintenance.fmt(b)
+
+            private fun copyToClip(label: String, text: String) {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+                Toast.makeText(this, "Copy हो गया", Toast.LENGTH_SHORT).show()
+            }
+
+            private fun liveCopyIds(app: AppInfo): List<Int> =
+                IdentityStore.liveCopies(this, app.packageName)
+                    .filter { IdentityStore.hasIdentity(this, app.packageName, it) }
+                    .sorted()
+
+            private fun showCleanMenu(app: AppInfo) {
+                val live = liveCopyIds(app)
+                if (live.isEmpty()) {
+                    Toast.makeText(this, "इस ऐप की कोई कॉपी अभी बनी नहीं है", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                val only = listOf(app.packageName) + CopyMaintenance.GMS_PACKAGES
+                val options = arrayOf(
+                    "🧹 एक कॉपी चुनकर साफ़ करें",
+                    "🧹 ${app.name} की सारी ${live.size} कॉपियाँ साफ़ करें",
+                    "🧹 सभी ऐप की सारी कॉपियाँ साफ़ करें"
+                )
+                AlertDialog.Builder(this)
+                    .setTitle("डेटा साफ़ करें (लॉगिन बचाकर)")
+                    .setItems(options) { _, which ->
+                        when (which) {
+                            0 -> pickCopy(app) { c -> askCleanLevel(app.name, listOf(c), only) }
+                            1 -> askCleanLevel(app.name, live, only)
+                            2 -> askCleanLevel("सभी ऐप", CopyMaintenance.allUsers(), null)
+                        }
+                    }
+                    .setNegativeButton("बंद करें", null)
+                    .show()
+            }
+
+            private fun askCleanLevel(title: String, copies: List<Int>, only: List<String>?) {
+                Toast.makeText(this, "गिन रहा हूँ… (कुछ समय लग सकता है)", Toast.LENGTH_SHORT).show()
+                Thread {
+                    var cache = 0L
+                    var sd = 0L
+                    var keep = 0L
+                    for (c in copies) {
+                        try {
+                            val u = CopyMaintenance.measure(c, only)
+                            cache += u.cache
+                            sd += u.sd
+                            keep += u.keep
+                        } catch (e: Throwable) {
+                        }
+                    }
+                    runOnUiThread {
+                        val msg = "📊 ${copies.size} कॉपी में अभी:\n\n" +
+                            "🗑 कैश (बेकार, हटेगा): ${fmt(cache)}\n" +
+                            "🗑 कॉपी के /sdcard की फ़ाइलें (डाउनलोड, फ़ोटो, वीडियो आदि): ${fmt(sd)}\n" +
+                            "🔒 बाकी (लॉगिन, सेटिंग, डेटाबेस, नकली ID, obb): ${fmt(keep)} — यह बचेगा\n\n" +
+                            "हल्की सफ़ाई: सिर्फ़ कैश हटेगा।\n" +
+                            "गहरी सफ़ाई: कैश + /sdcard की फ़ाइलें हटेंगी। ध्यान: उस कॉपी नंबर में जितने भी ऐप हैं, सबकी /sdcard फ़ाइलें हटेंगी (Android/data और obb नहीं)।\n\n" +
+                            "दोनों में लॉगिन और नकली ID वैसी ही रहती हैं।"
+                        AlertDialog.Builder(this)
+                            .setTitle("$title: साफ़ करें")
+                            .setMessage(msg)
+                            .setPositiveButton("हल्की: ${fmt(cache)}") { _, _ -> runClean(copies, only, false) }
+                            .setNeutralButton("गहरी: ${fmt(cache + sd)}") { _, _ -> runClean(copies, only, true) }
+                            .setNegativeButton("रहने दें", null)
+                            .show()
+                    }
+                }.start()
+            }
+
+            private fun runClean(copies: List<Int>, only: List<String>?, deep: Boolean) {
+                Toast.makeText(this, "साफ़ कर रहा हूँ… रुकें", Toast.LENGTH_LONG).show()
+                Thread {
+                    var freed = 0L
+                    for (c in copies) {
+                        try {
+                            freed += CopyMaintenance.clean(applicationContext, c, only, deep)
+                        } catch (e: Throwable) {
+                            android.util.Log.w("VAPP_CLEAN", "clean $c failed: $e")
+                        }
+                    }
+                    runOnUiThread {
+                        AlertDialog.Builder(this)
+                            .setTitle("✅ साफ़ हो गया")
+                            .setMessage("${copies.size} कॉपी से ≈ ${fmt(freed)} खाली हुआ।\n\nलॉगिन और नकली ID वैसी ही हैं।")
+                            .setPositiveButton("ठीक है", null)
+                            .show()
+                    }
+                }.start()
+            }
+
+            // हर कॉपी का स्टोरेज
+            private fun showStorage(app: AppInfo) {
+                val live = liveCopyIds(app)
+                if (live.isEmpty()) {
+                    Toast.makeText(this, "इस ऐप की कोई कॉपी अभी बनी नहीं है", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                Toast.makeText(this, "गिन रहा हूँ… (कुछ समय लग सकता है)", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val text = try {
+                        CopyMaintenance.storageReport(applicationContext, live)
+                    } catch (e: Throwable) {
+                        "गिन नहीं पाया: ${e.javaClass.simpleName}"
+                    }
+                    runOnUiThread {
+                        AlertDialog.Builder(this)
+                            .setTitle("📊 स्टोरेज: ${app.name}")
+                            .setMessage(text)
+                            .setPositiveButton("Copy") { _, _ -> copyToClip("Storage", text) }
+                            .setNegativeButton("बंद करें", null)
+                            .show()
+                    }
+                }.start()
+            }
+
+            private fun showRepairMenu(app: AppInfo) {
+                val live = liveCopyIds(app)
+                if (live.isEmpty()) {
+                    Toast.makeText(this, "इस ऐप की कोई कॉपी अभी बनी नहीं है", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                val options = arrayOf(
+                    "🔎 सारी कॉपियाँ जाँचो (ख़राब वाली ढूँढो)",
+                    "🛠 एक कॉपी चुनकर रिपेयर करो"
+                )
+                AlertDialog.Builder(this)
+                    .setTitle("कॉपी रिपेयर")
+                    .setItems(options) { _, which ->
+                        when (which) {
+                            0 -> scanAllCopies(app, live)
+                            1 -> pickCopy(app) { c -> showRepairOptions(app, c) }
+                        }
+                    }
+                    .setNegativeButton("बंद करें", null)
+                    .show()
+            }
+
+            private fun lowSpaceLine(): String {
+                val free = CopyMaintenance.freeBytes(applicationContext)
+                return if (free < 1024L * 1024L * 1024L)
+                    "⚠ फ़ोन में सिर्फ़ ${fmt(free)} जगह बची है। जगह भरी हो तो कॉपियाँ खुलकर बंद हो सकती हैं — पहले 🧹 डेटा साफ़ करें।\n\n"
+                else ""
+            }
+
+            private fun scanAllCopies(app: AppInfo, live: List<Int>) {
+                Toast.makeText(this, "जाँच रहा हूँ…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val bad = ArrayList<Int>()
+                    val sb = StringBuilder()
+                    for (c in live) {
+                        val probs = try {
+                            CopyMaintenance.diagnose(applicationContext, app.packageName, c)
+                        } catch (e: Throwable) {
+                            listOf("जाँच में दिक्कत: ${e.javaClass.simpleName}")
+                        }
+                        if (probs.isNotEmpty()) {
+                            bad.add(c)
+                            sb.append("कॉपी ${c + 1}:\n")
+                            for (p in probs) sb.append("   • $p\n")
+                        }
+                    }
+                    val low = lowSpaceLine()
+                    runOnUiThread {
+                        if (bad.isEmpty()) {
+                            AlertDialog.Builder(this)
+                                .setTitle("जाँच पूरी")
+                                .setMessage(low + "${live.size} कॉपियों में कोई साफ़ ख़राबी नहीं मिली।\n\nजो कॉपी खुलकर बंद होती है उसे \"एक कॉपी चुनकर रिपेयर करो\" से सामान्य या गहरा रिपेयर करें। वजह जाननी हो तो 🧯 क्रैश का रिकॉर्ड / 📋 Logcat देखें।")
+                                .setPositiveButton("ठीक है", null)
+                                .show()
+                        } else {
+                            val text = low + sb.toString()
+                            AlertDialog.Builder(this)
+                                .setTitle("${bad.size} कॉपी में गड़बड़ मिली")
+                                .setMessage(text)
+                                .setPositiveButton("इन सबको ठीक करो (${bad.size})") { _, _ -> runRepair(app, bad, 1) }
+                                .setNeutralButton("Copy") { _, _ -> copyToClip("Scan", text) }
+                                .setNegativeButton("बंद करें", null)
+                                .show()
+                        }
+                    }
+                }.start()
+            }
+
+            private fun showRepairOptions(app: AppInfo, copy: Int) {
+                Toast.makeText(this, "जाँच रहा हूँ…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val probs = try {
+                        CopyMaintenance.diagnose(applicationContext, app.packageName, copy)
+                    } catch (e: Throwable) {
+                        listOf("जाँच में दिक्कत: ${e.javaClass.simpleName}")
+                    }
+                    val low = lowSpaceLine()
+                    runOnUiThread {
+                        val body = if (probs.isEmpty()) "जाँच में कोई साफ़ ख़राबी नहीं मिली।"
+                        else probs.joinToString("\n") { "• $it" }
+                        val msg = low + body + "\n\n" +
+                            "🩹 सामान्य: कैश/कोड-कैश साफ़, अटके लॉक हटाना, फ़ोल्डर ठीक करना, ऐप को कॉपी में दोबारा दर्ज करना। लॉगिन सुरक्षित।\n\n" +
+                            "🔧 गहरा: सामान्य + इस कॉपी की Google सेवाओं का डेटा रीसेट। ऐप का लॉगिन सुरक्षित (कॉपी में Google खाता दोबारा जोड़ना पड़ सकता है)।\n\n" +
+                            "♻ पूरा रीसेट: ऐप का डेटा मिटाकर नया — लॉगिन चला जाएगा। आख़िरी उपाय।"
+                        AlertDialog.Builder(this)
+                            .setTitle("कॉपी ${copy + 1} रिपेयर")
+                            .setMessage(msg)
+                            .setPositiveButton("🩹 सामान्य") { _, _ -> runRepair(app, listOf(copy), 1) }
+                            .setNeutralButton("🔧 गहरा") { _, _ -> runRepair(app, listOf(copy), 2) }
+                            .setNegativeButton("♻ रीसेट") { _, _ -> confirmFullReset(app, copy) }
+                            .show()
+                    }
+                }.start()
+            }
+
+            private fun confirmFullReset(app: AppInfo, copy: Int) {
+                AlertDialog.Builder(this)
+                    .setTitle("♻ कॉपी ${copy + 1} पूरा रीसेट?")
+                    .setMessage("${app.name} की इस कॉपी का सारा डेटा मिटेगा — लॉगिन भी चला जाएगा (नकली ID वही रहेगी)। पहले सामान्य और गहरा रिपेयर आज़माएँ।")
+                    .setPositiveButton("हाँ, रीसेट करो") { _, _ -> runRepair(app, listOf(copy), 3) }
+                    .setNegativeButton("नहीं", null)
+                    .show()
+            }
+
+            private fun runRepair(app: AppInfo, copies: List<Int>, mode: Int) {
+                Toast.makeText(this, "रिपेयर चल रहा है… रुकें", Toast.LENGTH_LONG).show()
+                Thread {
+                    val sb = StringBuilder()
+                    for (c in copies) {
+                        sb.append("— कॉपी ${c + 1} —\n")
+                        val part = try {
+                            CopyMaintenance.repair(applicationContext, app.packageName, c, mode)
+                        } catch (e: Throwable) {
+                            "❌ ${e.javaClass.simpleName}: ${e.message}\n"
+                        }
+                        sb.append(part).append("\n")
+                    }
+                    val text = sb.toString()
+                    runOnUiThread {
+                        val b = AlertDialog.Builder(this)
+                            .setTitle("रिपेयर पूरा")
+                            .setMessage(text + "अब कॉपी खोलकर देखें। फिर भी बंद हो तो अगला रिपेयर (गहरा → रीसेट) आज़माएँ।")
+                            .setNeutralButton("Copy") { _, _ -> copyToClip("Repair", text) }
+                            .setNegativeButton("बंद करें", null)
+                        if (copies.size == 1) {
+                            b.setPositiveButton("▶ खोलकर देखें") { _, _ -> launchVirtual(app, copies[0]) }
+                        }
+                        b.show()
+                    }
+                }.start()
             }
 
             // पूरा एरर दिखाओ + Copy बटन (मुझे भेजने के लिए)
@@ -2756,6 +3013,422 @@ jobs:
             </style>
         </resources>
         VAPP_EOF_11
+
+        cat > "app/src/main/java/com/example/virtualapp/CopyMaintenance.kt" <<'VAPP_EOF_12'
+        package com.example.virtualapp
+
+        import android.content.Context
+        import com.example.virtualapp.data.IdentityStore
+        import top.niunaijun.blackbox.BlackBoxCore
+        import top.niunaijun.blackbox.core.env.BEnvironment
+        import java.io.File
+
+        // हर कॉपी (वर्चुअल यूज़र नंबर) की सफ़ाई और रिपेयर
+        // सफ़ाई में कभी नहीं छुआ जाता: shared_prefs, databases, files, WebView की कुकीज़/लोकल स्टोरेज, नकली ID
+        object CopyMaintenance {
+
+            val GMS_PACKAGES = listOf("com.google.android.gms", "com.google.android.gsf", "com.android.vending")
+
+            // WebView/Chromium के सिर्फ़ कैश वाले फ़ोल्डर (कुकीज़, Local Storage, IndexedDB नहीं)
+            private val WEB_CACHE_NAMES = listOf(
+                "Cache", "Code Cache", "GPUCache", "DawnCache", "GrShaderCache", "ShaderCache",
+                "blob_storage", "Crashpad", "component_crx_cache", "BrowserMetrics",
+                "Service Worker/CacheStorage", "Service Worker/ScriptCache"
+            )
+            private val LOCK_NAMES = listOf("webview_data.lock", "SingletonLock", "SingletonCookie", "SingletonSocket")
+
+            class Usage(val cache: Long, val sd: Long, val keep: Long)
+
+            fun fmt(b: Long): String {
+                val mb = b / 1048576.0
+                return if (mb >= 1024) String.format(java.util.Locale.US, "%.2f GB", mb / 1024)
+                else String.format(java.util.Locale.US, "%.0f MB", mb)
+            }
+
+            fun freeBytes(ctx: Context): Long = try {
+                ctx.filesDir.usableSpace
+            } catch (e: Throwable) {
+                Long.MAX_VALUE
+            }
+
+            private fun isLink(f: File): Boolean = try {
+                top.niunaijun.blackbox.utils.FileUtils.isSymlink(f)
+            } catch (e: Throwable) {
+                false
+            }
+
+            fun sizeOf(f: File?): Long {
+                if (f == null) return 0L
+                var total = 0L
+                try {
+                    if (!f.exists()) return 0L
+                    val stack = ArrayList<File>()
+                    stack.add(f)
+                    while (stack.isNotEmpty()) {
+                        val cur = stack.removeAt(stack.size - 1)
+                        if (cur.isDirectory) {
+                            if (isLink(cur)) continue
+                            val kids = cur.listFiles()
+                            if (kids != null) for (k in kids) stack.add(k)
+                        } else {
+                            total += cur.length()
+                        }
+                    }
+                } catch (e: Throwable) {
+                }
+                return total
+            }
+
+            // फ़ाइल/फ़ोल्डर हटाओ, कितने बाइट खाली हुए लौटाओ
+            fun deleteTree(f: File): Long {
+                var freed = 0L
+                try {
+                    val link = isLink(f)
+                    if (!f.exists() && !link) return 0L
+                    if (f.isDirectory && !link) {
+                        val kids = f.listFiles()
+                        if (kids != null) for (k in kids) freed += deleteTree(k)
+                    } else if (!link) {
+                        freed += f.length()
+                    }
+                    f.delete()
+                } catch (e: Throwable) {
+                }
+                return freed
+            }
+
+            // जितने वर्चुअल यूज़र (कॉपी नंबर) बने हैं
+            fun allUsers(): List<Int> {
+                val out = ArrayList<Int>()
+                try {
+                    val d = File(BEnvironment.getVirtualRoot(), "data/user")
+                    val kids = d.listFiles()
+                    if (kids != null) {
+                        for (f in kids) {
+                            val n = f.name.toIntOrNull()
+                            if (n != null && f.isDirectory) out.add(n)
+                        }
+                    }
+                } catch (e: Throwable) {
+                }
+                out.sort()
+                return out
+            }
+
+            // इस कॉपी नंबर में जितने पैकेज का डेटा फ़ोल्डर है
+            private fun pkgDirs(copy: Int, only: List<String>?): List<String> {
+                val names = ArrayList<String>()
+                try {
+                    val a = BEnvironment.getUserDir(copy).listFiles()
+                    if (a != null) for (f in a) if (f.isDirectory) names.add(f.name)
+                    val b = File(BEnvironment.getVirtualRoot(), "data/user_de/" + copy).listFiles()
+                    if (b != null) for (f in b) if (f.isDirectory && !names.contains(f.name)) names.add(f.name)
+                } catch (e: Throwable) {
+                }
+                if (only == null) return names
+                return names.filter { only.contains(it) }
+            }
+
+            // सिर्फ़ कैश: इन्हें हटाने से लॉगिन/डेटा पर कोई असर नहीं
+            private fun cacheTargets(copy: Int, pkg: String): List<File> {
+                val out = ArrayList<File>()
+                try {
+                    val data = BEnvironment.getDataDir(pkg, copy)
+                    val de = BEnvironment.getDeDataDir(pkg, copy)
+                    out.add(File(data, "cache"))
+                    out.add(File(data, "code_cache"))
+                    out.add(File(de, "cache"))
+                    out.add(File(de, "code_cache"))
+                    val kids = data.listFiles()
+                    if (kids != null) {
+                        for (w in kids) {
+                            if (w.isDirectory && (w.name == "app_webview" || w.name.startsWith("app_webview_"))) {
+                                val profiles = ArrayList<File>()
+                                profiles.add(w)
+                                val ps = w.listFiles()
+                                if (ps != null) for (p in ps) {
+                                    if (p.isDirectory && (p.name == "Default" || p.name.startsWith("Profile "))) profiles.add(p)
+                                }
+                                for (p in profiles) for (n in WEB_CACHE_NAMES) out.add(File(p, n))
+                            }
+                        }
+                    }
+                    out.add(File(BEnvironment.getExternalDataDir(pkg, copy), "cache"))
+                } catch (e: Throwable) {
+                }
+                return out
+            }
+
+            // कॉपी के /sdcard की फ़ालतू फ़ाइलें (Android/data और Android/obb नहीं छुए जाते)
+            private fun sdTargets(copy: Int): List<File> {
+                val out = ArrayList<File>()
+                try {
+                    val root = BEnvironment.getExternalUserDir(copy)
+                    val kids = root.listFiles()
+                    if (kids != null) {
+                        for (f in kids) {
+                            if (f.name == "Android") {
+                                val media = File(f, "media")
+                                if (media.exists()) out.add(media)
+                            } else {
+                                out.add(f)
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                }
+                return out
+            }
+
+            private fun lockFiles(pkg: String, copy: Int): List<File> {
+                val out = ArrayList<File>()
+                try {
+                    val kids = BEnvironment.getDataDir(pkg, copy).listFiles()
+                    if (kids != null) {
+                        for (w in kids) {
+                            if (w.isDirectory && (w.name == "app_webview" || w.name.startsWith("app_webview_"))) {
+                                for (n in LOCK_NAMES) {
+                                    val f = File(w, n)
+                                    if (f.exists() || isLink(f)) out.add(f)
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                }
+                return out
+            }
+
+            // कितना हट सकता है / कितना बचेगा
+            fun measure(copy: Int, only: List<String>?): Usage {
+                var cache = 0L
+                var data = 0L
+                for (pkg in pkgDirs(copy, only)) {
+                    for (t in cacheTargets(copy, pkg)) cache += sizeOf(t)
+                    data += sizeOf(BEnvironment.getDataDir(pkg, copy)) + sizeOf(BEnvironment.getDeDataDir(pkg, copy))
+                }
+                var sd = 0L
+                for (t in sdTargets(copy)) sd += sizeOf(t)
+                val sdAll = sizeOf(BEnvironment.getExternalUserDir(copy))
+                val keep = (data + sdAll - cache - sd).coerceAtLeast(0L)
+                return Usage(cache, sd, keep)
+            }
+
+            // इस कॉपी की चलती प्रोसेस बंद करो (डेटा छूने से पहले ज़रूरी)
+            fun stopCopy(ctx: Context, copy: Int, only: List<String>?) {
+                try {
+                    val names = LinkedHashSet<String>()
+                    names.addAll(pkgDirs(copy, only))
+                    names.addAll(GMS_PACKAGES)
+                    OpenLock.closeProxyTasks(ctx)
+                    for (p in names) {
+                        try {
+                            BlackBoxCore.get().stopPackage(p, copy)
+                        } catch (e: Throwable) {
+                        }
+                    }
+                    OpenLock.killGuestProcesses(ctx)
+                } catch (e: Throwable) {
+                }
+                OpenLock.release()
+            }
+
+            // सफ़ाई: deep = false → सिर्फ़ कैश; deep = true → कैश + कॉपी के /sdcard की फ़ाइलें
+            fun clean(ctx: Context, copy: Int, only: List<String>?, deep: Boolean): Long {
+                stopCopy(ctx, copy, only)
+                var freed = 0L
+                for (pkg in pkgDirs(copy, only)) {
+                    for (t in cacheTargets(copy, pkg)) freed += deleteTree(t)
+                    try {
+                        val d = BEnvironment.getDataDir(pkg, copy)
+                        if (d.exists()) {
+                            File(d, "cache").mkdirs()
+                            File(d, "code_cache").mkdirs()
+                        }
+                    } catch (e: Throwable) {
+                    }
+                }
+                if (deep) {
+                    for (t in sdTargets(copy)) freed += deleteTree(t)
+                }
+                return freed
+            }
+
+            // जाँच: इस कॉपी में क्या गड़बड़ दिख रही है
+            fun diagnose(ctx: Context, pkg: String, copy: Int): List<String> {
+                val out = ArrayList<String>()
+                var installed = true
+                try {
+                    installed = BlackBoxCore.get().isInstalled(pkg, copy)
+                    if (!installed) out.add("वर्चुअल में यह ऐप इस कॉपी के लिए दर्ज नहीं है")
+                } catch (e: Throwable) {
+                    out.add("इंस्टॉल की स्थिति नहीं पढ़ पाया: " + e.javaClass.simpleName)
+                }
+                try {
+                    val data = BEnvironment.getDataDir(pkg, copy)
+                    if (!data.exists()) out.add("ऐप का डेटा फ़ोल्डर गायब है")
+                    else if (!data.canWrite()) out.add("डेटा फ़ोल्डर में लिखने की अनुमति नहीं है")
+                } catch (e: Throwable) {
+                }
+                try {
+                    val locks = lockFiles(pkg, copy)
+                    if (locks.isNotEmpty()) out.add("अटके हुए लॉक फ़ाइल: " + locks.size)
+                } catch (e: Throwable) {
+                }
+                try {
+                    if (IdentityStore.hasGms(ctx, copy)) {
+                        for (g in GMS_PACKAGES) {
+                            try {
+                                ctx.packageManager.getPackageInfo(g, 0)
+                            } catch (e: Throwable) {
+                                continue
+                            }
+                            if (!BlackBoxCore.get().isInstalled(g, copy)) {
+                                out.add("Google सेवा अधूरी: " + g.substringAfterLast('.'))
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                }
+                try {
+                    val id = IdentityStore.getOrCreate(ctx, IdentityStore.key(pkg, copy))
+                    if (id.androidId.isBlank() || id.imei.isBlank() || id.wifiMac.isBlank() || id.model.isBlank()) {
+                        out.add("नकली ID अधूरी है")
+                    }
+                } catch (e: Throwable) {
+                    out.add("नकली ID पढ़ नहीं पाया")
+                }
+                return out
+            }
+
+            private fun installOk(r: Any?): Boolean? {
+                if (r == null) return null
+                return try {
+                    r.javaClass.getField("success").getBoolean(r)
+                } catch (e: Throwable) {
+                    null
+                }
+            }
+
+            private fun installMsg(r: Any?): String {
+                if (r == null) return ""
+                return try {
+                    r.javaClass.getField("msg").get(r)?.toString() ?: ""
+                } catch (e: Throwable) {
+                    ""
+                }
+            }
+
+            // रिपेयर: mode 1 = सामान्य (लॉगिन सुरक्षित), 2 = गहरा (+ Google सेवाओं का डेटा रीसेट), 3 = पूरा रीसेट (लॉगिन भी जाएगा)
+            fun repair(ctx: Context, pkg: String, copy: Int, mode: Int): String {
+                val log = StringBuilder()
+                stopCopy(ctx, copy, null)
+                log.append("⏹ इस कॉपी की चलती प्रोसेस बंद कीं\n")
+
+                if (mode >= 3) {
+                    try {
+                        BlackBoxCore.get().clearPackage(pkg, copy)
+                        log.append("♻ ऐप का डेटा मिटाकर नया बनाया (लॉगिन गया)\n")
+                    } catch (e: Throwable) {
+                        log.append("❌ रीसेट नहीं हुआ: " + e.javaClass.simpleName + "\n")
+                    }
+                }
+
+                var freed = 0L
+                val all = ArrayList<String>()
+                all.add(pkg)
+                all.addAll(GMS_PACKAGES)
+                for (p in all) {
+                    for (t in cacheTargets(copy, p)) freed += deleteTree(t)
+                    for (l in lockFiles(p, copy)) freed += deleteTree(l)
+                }
+                log.append("🧹 कैश, कोड-कैश और अटके लॉक साफ़ (≈ " + fmt(freed) + ")\n")
+
+                try {
+                    val d = BEnvironment.getDataDir(pkg, copy)
+                    val subs = listOf("cache", "code_cache", "files", "databases", "shared_prefs")
+                    for (s in subs) File(d, s).mkdirs()
+                    File(BEnvironment.getDeDataDir(pkg, copy), "cache").mkdirs()
+                    log.append("📁 ज़रूरी फ़ोल्डर पक्के किए\n")
+                } catch (e: Throwable) {
+                    log.append("❌ फ़ोल्डर नहीं बने: " + e.javaClass.simpleName + "\n")
+                }
+
+                try {
+                    val key = IdentityStore.key(pkg, copy)
+                    val id = IdentityStore.getOrCreate(ctx, key)
+                    if (id.androidId.isBlank() || id.imei.isBlank() || id.wifiMac.isBlank() || id.model.isBlank()) {
+                        IdentityStore.delete(ctx, key)
+                        IdentityStore.getOrCreate(ctx, key)
+                        log.append("🆔 अधूरी नकली ID दोबारा बनाई\n")
+                    } else {
+                        log.append("🆔 नकली ID ठीक है (वही रखी)\n")
+                    }
+                    IdentityStore.syncBridge(ctx)
+                } catch (e: Throwable) {
+                    log.append("❌ ID जाँच में दिक्कत: " + e.javaClass.simpleName + "\n")
+                }
+
+                if (mode >= 2) {
+                    for (g in GMS_PACKAGES) {
+                        try {
+                            BlackBoxCore.get().uninstallPackageAsUser(g, copy)
+                        } catch (e: Throwable) {
+                        }
+                    }
+                    try {
+                        IdentityStore.setGms(ctx, copy, false)
+                    } catch (e: Throwable) {
+                    }
+                    log.append("🧩 इस कॉपी की Google सेवाओं का डेटा रीसेट किया\n")
+                }
+
+                val r = try {
+                    BlackBoxCore.get().installPackageAsUser(pkg, copy)
+                } catch (e: Throwable) {
+                    null
+                }
+                val ok = installOk(r)
+                if (ok == true) {
+                    log.append("✅ ऐप इस कॉपी में दोबारा दर्ज किया\n")
+                } else if (ok == false) {
+                    log.append("❌ दोबारा दर्ज नहीं हुआ: " + installMsg(r) + "\n")
+                } else {
+                    log.append("❓ दर्ज करने का नतीजा साफ़ नहीं\n")
+                }
+
+                if (mode >= 2) {
+                    try {
+                        GmsEnsure.ensure(ctx, copy)
+                        log.append("🧩 Google सेवाएँ दोबारा जोड़ीं\n" + GmsEnsure.lastReport(ctx, copy) + "\n")
+                    } catch (e: Throwable) {
+                        log.append("❌ Google सेवाएँ नहीं जुड़ीं: " + e.javaClass.simpleName + "\n")
+                    }
+                }
+                return log.toString()
+            }
+
+            // हर कॉपी नंबर का स्टोरेज (बड़ी वाली सबसे ऊपर)
+            fun storageReport(ctx: Context, copies: List<Int>): String {
+                val rows = ArrayList<Pair<Long, String>>()
+                var sumAll = 0L
+                for (c in copies) {
+                    val u = measure(c, null)
+                    val total = u.cache + u.sd + u.keep
+                    sumAll += total
+                    rows.add(Pair(total, "कॉपी " + (c + 1) + ": " + fmt(total) +
+                        "  (कैश " + fmt(u.cache) + " · /sdcard " + fmt(u.sd) + " · बाकी " + fmt(u.keep) + ")"))
+                }
+                rows.sortByDescending { it.first }
+                val sb = StringBuilder()
+                sb.append("इन कॉपियों का कुल: ").append(fmt(sumAll)).append("\n")
+                sb.append("फ़ोन में खाली जगह: ").append(fmt(freeBytes(ctx))).append("\n")
+                sb.append("(हर कॉपी नंबर में उसके सारे ऐप और Google सेवाएँ गिनी गई हैं)\n\n")
+                for (r in rows) sb.append(r.second).append("\n")
+                return sb.toString()
+            }
+        }
+        VAPP_EOF_12
 
     - name: Put our app inside NewBlackbox
       run: |
