@@ -1685,7 +1685,8 @@ jobs:
                     "📋 Logcat देखें / Copy करें (बंद होने की वजह)",
                     "🧹 डेटा साफ़ करें (ID/लॉगिन बचाकर)",
                     "🛠 कॉपी रिपेयर (खुलकर बंद हो रही कॉपी)",
-                    "📊 स्टोरेज: किस कॉपी में कितना"
+                    "📊 स्टोरेज: किस कॉपी में कितना",
+                    "💾 बैकअप / रिस्टोर (अनइंस्टॉल से पहले)"
                 )
                 AlertDialog.Builder(this)
                     .setTitle(app.name)
@@ -1705,6 +1706,7 @@ jobs:
                             9 -> showCleanMenu(app)
                             10 -> showRepairMenu(app)
                             11 -> showStorage(app)
+                            12 -> showBackupMenu(app)
                         }
                     }
                     .setNegativeButton("बंद करें", null)
@@ -2196,6 +2198,139 @@ jobs:
                     }
                 }.start()
             }
+
+            // ---------- बैकअप / रिस्टोर ----------
+            private var pendingApp: AppInfo? = null
+            private var pendingCopy = 0
+
+            private val saveLauncher = registerForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+            ) { r ->
+                val uri = r.data?.data
+                val app = pendingApp
+                if (r.resultCode == android.app.Activity.RESULT_OK && uri != null && app != null) runBackup(app, pendingCopy, uri)
+            }
+
+            private val openLauncher = registerForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+            ) { r ->
+                val uri = r.data?.data
+                val app = pendingApp
+                if (r.resultCode == android.app.Activity.RESULT_OK && uri != null && app != null) askRestore(app, uri)
+            }
+
+            private fun showBackupMenu(app: AppInfo) {
+                val options = arrayOf(
+                    "💾 बैकअप बनाओ (एक कॉपी चुनकर)",
+                    "📥 बैकअप से रिस्टोर करो"
+                )
+                AlertDialog.Builder(this)
+                    .setTitle("बैकअप / रिस्टोर: " + app.name)
+                    .setItems(options) { _, which ->
+                        when (which) {
+                            0 -> {
+                                if (liveCopyIds(app).isEmpty()) {
+                                    Toast.makeText(this, "इस ऐप की कोई कॉपी अभी बनी नहीं है", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    pickCopy(app) { c -> startBackup(app, c) }
+                                }
+                            }
+                            1 -> {
+                                pendingApp = app
+                                val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                i.addCategory(Intent.CATEGORY_OPENABLE)
+                                i.type = "*/*"
+                                openLauncher.launch(i)
+                            }
+                        }
+                    }
+                    .setNegativeButton("बंद करें", null)
+                    .show()
+            }
+
+            private fun startBackup(app: AppInfo, copy: Int) {
+                pendingApp = app
+                pendingCopy = copy
+                val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
+                val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                i.addCategory(Intent.CATEGORY_OPENABLE)
+                i.type = "application/zip"
+                i.putExtra(Intent.EXTRA_TITLE, "VP-backup-" + app.packageName + "-copy" + (copy + 1) + "-" + stamp + ".zip")
+                Toast.makeText(this, "ज़िप कहाँ रखनी है चुनें (जैसे Downloads)", Toast.LENGTH_LONG).show()
+                saveLauncher.launch(i)
+            }
+
+            private fun runBackup(app: AppInfo, copy: Int, uri: Uri) {
+                Toast.makeText(this, "कॉपी बंद करके बैकअप बन रहा है… रुकें", Toast.LENGTH_LONG).show()
+                Thread {
+                    val text = try {
+                        CopyBackup.backup(applicationContext, uri, app.packageName, app.name, copy)
+                    } catch (e: Throwable) {
+                        "❌ " + e.javaClass.simpleName + ": " + e.message
+                    }
+                    runOnUiThread {
+                        AlertDialog.Builder(this)
+                            .setTitle("बैकअप")
+                            .setMessage(text)
+                            .setPositiveButton("ठीक है", null)
+                            .show()
+                    }
+                }.start()
+            }
+
+            private fun askRestore(app: AppInfo, uri: Uri) {
+                Thread {
+                    val meta = CopyBackup.readMeta(applicationContext, uri)
+                    runOnUiThread {
+                        if (meta == null) {
+                            Toast.makeText(this, "यह इस ऐप का बैकअप नहीं लगता", Toast.LENGTH_LONG).show()
+                        } else if (meta.pkg != app.packageName) {
+                            AlertDialog.Builder(this)
+                                .setTitle("ग़लत बैकअप")
+                                .setMessage("यह बैकअप " + meta.name + " (" + meta.pkg + ") का है, " + app.name + " का नहीं। उसी ऐप पर जाकर रिस्टोर करें।")
+                                .setPositiveButton("ठीक है", null)
+                                .show()
+                        } else {
+                            AlertDialog.Builder(this)
+                                .setTitle("रिस्टोर: कॉपी " + (meta.copy + 1))
+                                .setMessage(
+                                    "बैकअप: " + meta.name + ", कॉपी " + (meta.copy + 1) + ", समय " + meta.time + "\n\n" +
+                                        "कॉपी " + (meta.copy + 1) + " का मौजूदा डेटा मिटेगा और बैकअप वाला आएगा।\n\n" +
+                                        "🆔 ID के साथ: डेटा/लॉगिन + पुरानी नकली ID।\n" +
+                                        "📁 सिर्फ़ डेटा: ID वही रहेगी जो अभी है। (अगर ID के साथ रिस्टोर पर भी लॉगिन न चले तो यह आज़माएँ)"
+                                )
+                                .setPositiveButton("🆔 ID के साथ") { _, _ -> runRestore(app, uri, meta, true) }
+                                .setNeutralButton("📁 सिर्फ़ डेटा") { _, _ -> runRestore(app, uri, meta, false) }
+                                .setNegativeButton("रद्द", null)
+                                .show()
+                        }
+                    }
+                }.start()
+            }
+
+            private fun runRestore(app: AppInfo, uri: Uri, meta: CopyBackup.Meta, withId: Boolean) {
+                Toast.makeText(this, "रिस्टोर हो रहा है… रुकें", Toast.LENGTH_LONG).show()
+                Thread {
+                    val text = try {
+                        CopyBackup.restore(applicationContext, uri, meta, withId)
+                    } catch (e: Throwable) {
+                        "❌ " + e.javaClass.simpleName + ": " + e.message
+                    }
+                    runOnUiThread {
+                        app.isAdded = true
+                        app.copies = IdentityStore.liveCopies(this, app.packageName).size.coerceAtLeast(1)
+                        adapter.notifyDataSetChanged()
+                        AlertDialog.Builder(this)
+                            .setTitle("रिस्टोर पूरा")
+                            .setMessage(text + "\nअब कॉपी खोलकर देखें।")
+                            .setPositiveButton("▶ खोलकर देखें") { _, _ -> launchVirtual(app, meta.copy) }
+                            .setNeutralButton("Copy") { _, _ -> copyToClip("Restore", text) }
+                            .setNegativeButton("बंद करें", null)
+                            .show()
+                    }
+                }.start()
+            }
+
 
             private fun showRepairMenu(app: AppInfo) {
                 val live = liveCopyIds(app)
@@ -2851,6 +2986,46 @@ jobs:
                 if (!hasAny(context, packageName)) deleteAll(context, packageName)
             }
 
+            // बैकअप/रिस्टोर: एक कॉपी की नकली ID को नाम-मान की सूची में निकालो / वापस लगाओ
+            private val ID_FIELDS = listOf("androidId", "imei", "wifiMac", "btMac", "wifiIp", "mobileIp", "serial", "model", "brand", "androidVer", "fingerprint")
+
+            fun exportIdentity(context: Context, k: String): Map<String, String> {
+                getOrCreate(context, k)
+                val prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                val out = LinkedHashMap<String, String>()
+                for (f in ID_FIELDS) out[f] = prefs.getString("${k}_$f", "") ?: ""
+                return out
+            }
+
+            // इस कॉपी नंबर को "मौजूद" कर दो (बीच के खाली नंबर हटे हुए मान लो)
+            private fun makeLive(context: Context, packageName: String, copy: Int) {
+                val prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                val n = copyCount(context, packageName)
+                val d = deletedSet(context, packageName)
+                if (copy >= n) {
+                    for (i in n until copy) d.add(i.toString())
+                    prefs.edit().putInt("${packageName}__copies", copy + 1).apply()
+                }
+                d.remove(copy.toString())
+                prefs.edit().putStringSet("${packageName}__deleted", d).apply()
+            }
+
+            fun ensureCopy(context: Context, packageName: String, copy: Int) {
+                makeLive(context, packageName, copy)
+                getOrCreate(context, key(packageName, copy))
+                syncBridge(context)
+            }
+
+            fun importIdentity(context: Context, packageName: String, copy: Int, m: Map<String, String>) {
+                makeLive(context, packageName, copy)
+                val k = key(packageName, copy)
+                val ed = context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+                for (f in ID_FIELDS) ed.putString("${k}_$f", m[f] ?: "")
+                ed.apply()
+                syncBridge(context)
+            }
+
+
             fun getAll(context: Context): List<FakeIdentity> {
                 val prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
                 val result = mutableListOf<FakeIdentity>()
@@ -3130,7 +3305,7 @@ jobs:
             }
 
             // सिर्फ़ कैश: इन्हें हटाने से लॉगिन/डेटा पर कोई असर नहीं
-            private fun cacheTargets(copy: Int, pkg: String): List<File> {
+            fun cacheTargets(copy: Int, pkg: String): List<File> {
                 val out = ArrayList<File>()
                 try {
                     val data = BEnvironment.getDataDir(pkg, copy)
@@ -3429,6 +3604,217 @@ jobs:
             }
         }
         VAPP_EOF_12
+        mkdir -p "app/src/main/java/com/example/virtualapp"
+        cat > "app/src/main/java/com/example/virtualapp/CopyBackup.kt" <<'VAPP_EOF_BK'
+        package com.example.virtualapp
+
+        import android.content.Context
+        import android.net.Uri
+        import com.example.virtualapp.data.IdentityStore
+        import top.niunaijun.blackbox.BlackBoxCore
+        import top.niunaijun.blackbox.core.env.BEnvironment
+        import java.io.File
+        import java.util.zip.ZipEntry
+        import java.util.zip.ZipInputStream
+        import java.util.zip.ZipOutputStream
+
+        // एक कॉपी का बैकअप (ज़िप) और रिस्टोर: ऐप का डेटा + नकली ID। कैश बैकअप में नहीं जाता।
+        object CopyBackup {
+
+            class Meta(val pkg: String, val copy: Int, val name: String, val time: String, val ids: Map<String, String>)
+
+            private val SKIP_NAMES = setOf("webview_data.lock", "SingletonLock", "SingletonCookie", "SingletonSocket")
+
+            private fun isLink(f: File): Boolean = try {
+                top.niunaijun.blackbox.utils.FileUtils.isSymlink(f)
+            } catch (e: Throwable) {
+                false
+            }
+
+            private fun roots(pkg: String, copy: Int): List<Pair<String, File>> = listOf(
+                "data" to BEnvironment.getDataDir(pkg, copy),
+                "de" to BEnvironment.getDeDataDir(pkg, copy),
+                "ext" to BEnvironment.getExternalDataDir(pkg, copy)
+            )
+
+            private fun addTree(zos: ZipOutputStream, prefix: String, base: File, cur: File, skip: Set<String>, counter: LongArray) {
+                if (skip.contains(cur.absolutePath) || isLink(cur)) return
+                if (cur != base && SKIP_NAMES.contains(cur.name)) return
+                val rel = if (cur == base) "" else cur.absolutePath.substring(base.absolutePath.length + 1)
+                if (cur.isDirectory) {
+                    if (rel.isNotEmpty()) {
+                        zos.putNextEntry(ZipEntry("$prefix/$rel/"))
+                        zos.closeEntry()
+                    }
+                    val kids = cur.listFiles() ?: return
+                    for (k in kids) addTree(zos, prefix, base, k, skip, counter)
+                } else {
+                    try {
+                        zos.putNextEntry(ZipEntry("$prefix/$rel"))
+                        cur.inputStream().use { it.copyTo(zos) }
+                        zos.closeEntry()
+                        counter[0]++
+                    } catch (e: Throwable) {
+                        counter[1]++
+                        try {
+                            zos.closeEntry()
+                        } catch (e2: Throwable) {
+                        }
+                    }
+                }
+            }
+
+            fun backup(ctx: Context, uri: Uri, pkg: String, appName: String, copy: Int): String {
+                CopyMaintenance.stopCopy(ctx, copy, listOf(pkg))
+                val skip = HashSet<String>()
+                for (t in CopyMaintenance.cacheTargets(copy, pkg)) skip.add(t.absolutePath)
+                val ids = IdentityStore.exportIdentity(ctx, IdentityStore.key(pkg, copy))
+                val counter = LongArray(2)
+                val out = ctx.contentResolver.openOutputStream(uri, "w") ?: return "❌ फ़ाइल नहीं खुल पाई"
+                ZipOutputStream(out.buffered()).use { zos ->
+                    val sb = StringBuilder()
+                    sb.append("VPBACKUP=1\n")
+                    sb.append("pkg=").append(pkg).append("\n")
+                    sb.append("copy=").append(copy).append("\n")
+                    sb.append("name=").append(appName.replace("\n", " ")).append("\n")
+                    sb.append("time=").append(java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date())).append("\n")
+                    for ((k, v) in ids) sb.append("id.").append(k).append("=").append(v.replace("\n", " ")).append("\n")
+                    zos.putNextEntry(ZipEntry("meta.txt"))
+                    zos.write(sb.toString().toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                    for ((prefix, base) in roots(pkg, copy)) {
+                        if (base.exists()) addTree(zos, prefix, base, base, skip, counter)
+                    }
+                }
+                var msg = "✅ " + appName + " (कॉपी " + (copy + 1) + ") का बैकअप बन गया\n" +
+                    "फ़ाइलें: " + counter[0] + "\n"
+                if (counter[1] > 0) msg += "⚠ " + counter[1] + " फ़ाइलें पढ़ी नहीं जा सकीं (छूट गईं)\n"
+                msg += "\nइसमें ऐप का डेटा/लॉगिन और नकली ID है। कैश नहीं है। इस ज़िप को फ़ोन में सुरक्षित रखें, अनइंस्टॉल का असर इस पर नहीं पड़ेगा।"
+                return msg
+            }
+
+            fun readMeta(ctx: Context, uri: Uri): Meta? {
+                try {
+                    ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                        ZipInputStream(ins.buffered()).use { zis ->
+                            var e = zis.nextEntry
+                            while (e != null) {
+                                if (e.name == "meta.txt") {
+                                    val text = zis.readBytes().toString(Charsets.UTF_8)
+                                    var pkg = ""
+                                    var copy = 0
+                                    var name = ""
+                                    var time = ""
+                                    val ids = LinkedHashMap<String, String>()
+                                    for (line in text.split("\n")) {
+                                        val i = line.indexOf('=')
+                                        if (i <= 0) continue
+                                        val k = line.substring(0, i)
+                                        val v = line.substring(i + 1)
+                                        when {
+                                            k == "pkg" -> pkg = v
+                                            k == "copy" -> copy = v.toIntOrNull() ?: 0
+                                            k == "name" -> name = v
+                                            k == "time" -> time = v
+                                            k.startsWith("id.") -> ids[k.substring(3)] = v
+                                        }
+                                    }
+                                    if (pkg.isEmpty()) return null
+                                    return Meta(pkg, copy, name, time, ids)
+                                }
+                                e = zis.nextEntry
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                }
+                return null
+            }
+
+            private fun clearChildren(dir: File) {
+                val kids = dir.listFiles() ?: return
+                for (k in kids) {
+                    if (isLink(k)) continue
+                    CopyMaintenance.deleteTree(k)
+                }
+            }
+
+            fun restore(ctx: Context, uri: Uri, meta: Meta, withId: Boolean): String {
+                val pkg = meta.pkg
+                val copy = meta.copy
+                val log = StringBuilder()
+
+                val haveIds = meta.ids["androidId"].orEmpty().isNotBlank()
+                if (withId && haveIds) {
+                    IdentityStore.importIdentity(ctx, pkg, copy, meta.ids)
+                    log.append("🆔 बैकअप वाली नकली ID लगाई\n")
+                } else {
+                    IdentityStore.ensureCopy(ctx, pkg, copy)
+                    log.append("🆔 नकली ID मौजूदा/नई रखी\n")
+                }
+
+                CopyMaintenance.stopCopy(ctx, copy, listOf(pkg))
+                try {
+                    BlackBoxCore.get().installPackageAsUser(pkg, copy)
+                    log.append("📦 ऐप कॉपी में दर्ज किया\n")
+                } catch (e: Throwable) {
+                    log.append("❌ ऐप कॉपी में दर्ज नहीं हुआ: ").append(e.javaClass.simpleName).append("\n")
+                    log.append("पहले यह ऐप फ़ोन में इंस्टॉल होना चाहिए।\n")
+                    return log.toString()
+                }
+
+                val bases = HashMap<String, File>()
+                for ((prefix, base) in roots(pkg, copy)) {
+                    bases[prefix] = base
+                    try {
+                        if (base.exists()) clearChildren(base) else base.mkdirs()
+                    } catch (e: Throwable) {
+                    }
+                }
+                log.append("🧹 कॉपी का पुराना डेटा हटाया\n")
+
+                var files = 0
+                var failed = 0
+                try {
+                    ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                        ZipInputStream(ins.buffered()).use { zis ->
+                            var e = zis.nextEntry
+                            while (e != null) {
+                                val name = e.name
+                                val slash = name.indexOf('/')
+                                if (slash > 0) {
+                                    val base = bases[name.substring(0, slash)]
+                                    val rel = name.substring(slash + 1)
+                                    if (base != null && rel.isNotEmpty() && !rel.split('/').any { it == ".." }) {
+                                        try {
+                                            val target = File(base, rel)
+                                            if (e.isDirectory) {
+                                                target.mkdirs()
+                                            } else {
+                                                target.parentFile?.mkdirs()
+                                                target.outputStream().use { zis.copyTo(it) }
+                                                files++
+                                            }
+                                        } catch (t: Throwable) {
+                                            failed++
+                                        }
+                                    }
+                                }
+                                e = zis.nextEntry
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    log.append("❌ ज़िप पढ़ने में दिक्कत: ").append(t.javaClass.simpleName).append("\n")
+                }
+                log.append("📥 ").append(files).append(" फ़ाइलें वापस रखीं\n")
+                if (failed > 0) log.append("⚠ ").append(failed).append(" फ़ाइलें नहीं रखी जा सकीं\n")
+                IdentityStore.syncBridge(ctx)
+                return log.toString()
+            }
+        }
+
+        VAPP_EOF_BK
 
     - name: Put our app inside NewBlackbox
       run: |
