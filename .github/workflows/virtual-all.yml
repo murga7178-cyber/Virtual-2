@@ -619,6 +619,35 @@ jobs:
 
             private static boolean sWebGuard = false;
 
+            // Compatibility settings केवल वर्चुअल ऐप के अपने WebView पर, और हर WebView पर एक बार।
+            private static final java.util.Map<android.webkit.WebView, Boolean> WEB_COMPAT_APPLIED =
+                    java.util.Collections.synchronizedMap(new java.util.WeakHashMap<android.webkit.WebView, Boolean>());
+
+            // तीन सीमित WebView compatibility सुधार: JavaScript/DOM storage, cookies और network-available state।
+            // Host browser, TLS verification, fake IP/MAC और दूसरे virtual features को नहीं बदलते।
+            private static void applyWebCompatibility(android.webkit.WebView w) {
+                if (w == null || WEB_COMPAT_APPLIED.containsKey(w)) return;
+                try {
+                    android.webkit.WebSettings settings = w.getSettings();
+                    if (settings != null) {
+                        settings.setJavaScriptEnabled(true);
+                        settings.setDomStorageEnabled(true);
+                        settings.setDatabaseEnabled(true);
+                        settings.setCacheMode(android.webkit.WebSettings.LOAD_DEFAULT);
+                    }
+                    android.webkit.CookieManager cookies = android.webkit.CookieManager.getInstance();
+                    cookies.setAcceptCookie(true);
+                    if (android.os.Build.VERSION.SDK_INT >= 21) {
+                        cookies.setAcceptThirdPartyCookies(w, true);
+                    }
+                    w.setNetworkAvailable(true);
+                    WEB_COMPAT_APPLIED.put(w, Boolean.TRUE);
+                    log("WEB_COMPAT", "settings+cookies+network enabled");
+                } catch (Throwable t) {
+                    log("WEB_COMPAT_FAIL", t.getClass().getSimpleName());
+                }
+            }
+
             // हर Activity के लिए: [0]=चल रहा है, [1]=दोबारा कोशिश की गिनती, [2]=खाली, [3]=पीढ़ी (पुरानी जाँच रोकने के लिए)
             private static final java.util.WeakHashMap<android.app.Activity, int[]> WEB_STATE =
                     new java.util.WeakHashMap<android.app.Activity, int[]>();
@@ -762,6 +791,7 @@ jobs:
             }
 
             private static void checkWeb(android.app.Activity a, android.webkit.WebView w, int[] st) {
+                applyWebCompatibility(w);
                 String url;
                 String title;
                 try {
