@@ -587,6 +587,8 @@ jobs:
                 installLocaleGuard();
                 installStoreGuard();
                 installTaskLabel();
+                installCredentialGuard();
+                installWebErrorGuard();
                 try {
                     if (sBuildApplied) return;
                     String[] row = readRow(currentKey());
@@ -612,6 +614,149 @@ jobs:
                     }
                     log("BUILD", brand + " " + model);
                 } catch (Throwable ignored) {
+                }
+            }
+
+            private static boolean sWebGuard = false;
+
+            // हर Activity के लिए: [0]=चल रहा है, [1]=दोबारा कोशिश की गिनती, [2]=खाली, [3]=पीढ़ी (पुरानी जाँच रोकने के लिए)
+            private static final java.util.WeakHashMap<android.app.Activity, int[]> WEB_STATE =
+                    new java.util.WeakHashMap<android.app.Activity, int[]>();
+
+            // वर्चुअल ऐप के WebView में "वेबसाइट नहीं खुली" (ऑफलाइन जैसा एरर पेज) पकड़ो: लिख लो, संदेश दिखाओ, 3 बार अपने आप दोबारा लोड करो
+            private static void installWebErrorGuard() {
+                if (sWebGuard) return;
+                sWebGuard = true;
+                try {
+                    final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+                    h.post(new Runnable() {
+                        int tries = 0;
+
+                        public void run() {
+                            try {
+                                Class<?> at = Class.forName("android.app.ActivityThread");
+                                android.app.Application app = (android.app.Application) at.getMethod("currentApplication").invoke(null);
+                                if (app == null) {
+                                    if (++tries < 1000) h.postDelayed(this, 5);
+                                    return;
+                                }
+                                app.registerActivityLifecycleCallbacks(new android.app.Application.ActivityLifecycleCallbacks() {
+                                    public void onActivityCreated(android.app.Activity a, android.os.Bundle b) {}
+
+                                    public void onActivityStarted(android.app.Activity a) {}
+
+                                    public void onActivityResumed(android.app.Activity a) {
+                                        webWatch(h, a);
+                                    }
+
+                                    public void onActivityPaused(android.app.Activity a) {
+                                        synchronized (WEB_STATE) {
+                                            int[] x = WEB_STATE.get(a);
+                                            if (x != null) x[0] = 0;
+                                        }
+                                    }
+
+                                    public void onActivityStopped(android.app.Activity a) {}
+
+                                    public void onActivitySaveInstanceState(android.app.Activity a, android.os.Bundle b) {}
+
+                                    public void onActivityDestroyed(android.app.Activity a) {}
+                                });
+                                log("GUARD", "web error guard installed");
+                            } catch (Throwable t) {
+                                log("GUARD", "web error guard failed " + t.getClass().getSimpleName());
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            }
+
+            private static void webWatch(final android.os.Handler h, final android.app.Activity a) {
+                final int[] st;
+                final int gen;
+                synchronized (WEB_STATE) {
+                    int[] old = WEB_STATE.get(a);
+                    st = old != null ? old : new int[4];
+                    st[0] = 1;
+                    st[3]++;
+                    gen = st[3];
+                    WEB_STATE.put(a, st);
+                }
+                h.postDelayed(new Runnable() {
+                    public void run() {
+                        try {
+                            if (a.isFinishing() || a.isDestroyed() || st[0] == 0 || st[3] != gen) return;
+                            android.view.View root = a.getWindow() != null ? a.getWindow().getDecorView() : null;
+                            if (root != null) scanWeb(a, root, st, 0);
+                        } catch (Throwable ignored) {
+                        }
+                        h.postDelayed(this, 2500);
+                    }
+                }, 2500);
+            }
+
+            private static void scanWeb(android.app.Activity a, android.view.View v, int[] st, int depth) {
+                if (depth > 30) return;
+                if (v instanceof android.webkit.WebView) {
+                    checkWeb(a, (android.webkit.WebView) v, st);
+                    return;
+                }
+                if (v instanceof android.view.ViewGroup) {
+                    android.view.ViewGroup g = (android.view.ViewGroup) v;
+                    for (int i = 0; i < g.getChildCount(); i++) scanWeb(a, g.getChildAt(i), st, depth + 1);
+                }
+            }
+
+            private static void checkWeb(android.app.Activity a, android.webkit.WebView w, int[] st) {
+                String url;
+                String title;
+                try {
+                    url = w.getUrl();
+                    title = w.getTitle();
+                } catch (Throwable t) {
+                    return;
+                }
+                boolean bad = (url != null && url.startsWith("chrome-error://"))
+                        || (title != null && (title.startsWith("Webpage not available") || title.startsWith("Web page not available")
+                        || title.contains("ERR_") || title.contains("\u0909\u092a\u0932\u092c\u094d\u0927 \u0928\u0939\u0940\u0902")));
+                if (!bad) {
+                    st[1] = 0;
+                    return;
+                }
+                log("WEB_ERROR", (url == null ? "" : url) + " | " + (title == null ? "" : title));
+                if (st[1] == 0) {
+                    android.widget.Toast.makeText(a, "\u0935\u0947\u092c\u0938\u093e\u0907\u091f \u0928\u0939\u0940\u0902 \u0916\u0941\u0932\u0940 (\u0907\u0902\u091f\u0930\u0928\u0947\u091f/\u0938\u0930\u094d\u0935\u0930 \u0915\u0940 \u0926\u093f\u0915\u094d\u0915\u0924)\u0964 \u0926\u094b\u092c\u093e\u0930\u093e \u0915\u094b\u0936\u093f\u0936 \u0915\u0930 \u0930\u0939\u0947 \u0939\u0948\u0902\u2026", android.widget.Toast.LENGTH_LONG).show();
+                }
+                if (st[1] < 3) {
+                    st[1]++;
+                    w.reload();
+                } else if (st[1] == 3) {
+                    st[1] = 4;
+                    android.widget.Toast.makeText(a, "\u0905\u092c \u092d\u0940 \u0928\u0939\u0940\u0902 \u0916\u0941\u0932\u0940\u0964 \u0928\u0947\u091f \u092f\u093e \u0938\u093e\u0907\u091f \u091c\u093e\u0901\u091a\u0947\u0902", android.widget.Toast.LENGTH_LONG).show();
+                }
+            }
+
+            private static boolean sCredGuard = false;
+
+            // Android 14+ का Credential Manager वर्चुअल ऐप में SecurityException देता है (Facebook खुलकर बंद हो जाता था)।
+            // इसकी सेवा हटा दो ताकि ऐप इसे "उपलब्ध नहीं" मानकर बिना क्रैश आगे बढ़े।
+            private static void installCredentialGuard() {
+                if (sCredGuard) return;
+                sCredGuard = true;
+                try {
+                    Class<?> c = Class.forName("android.app.SystemServiceRegistry");
+                    java.lang.reflect.Field f = c.getDeclaredField("SYSTEM_SERVICE_FETCHERS");
+                    f.setAccessible(true);
+                    Object m = f.get(null);
+                    if (m instanceof java.util.Map) {
+                        ((java.util.Map) m).remove("credential");
+                        log("GUARD", "credential service removed");
+                    } else {
+                        log("GUARD", "credential map not found");
+                    }
+                } catch (Throwable t) {
+                    log("GUARD", "credential failed " + t.getClass().getSimpleName());
                 }
             }
 
@@ -2758,9 +2903,21 @@ jobs:
                                 while (true) {
                                     try {
                                         main.post { tick.set(System.currentTimeMillis()) }
+                                        val t0 = android.os.SystemClock.elapsedRealtime()
                                         Thread.sleep(1000)
+                                        // फ़ोन सो गया / प्रोसेस फ़्रीज़ हुई हो तो यह हैंग नहीं है: घड़ी रीसेट करके आगे बढ़ो
+                                        if (android.os.SystemClock.elapsedRealtime() - t0 > 3000) {
+                                            tick.set(System.currentTimeMillis())
+                                            continue
+                                        }
                                         val now = System.currentTimeMillis()
                                         if (now - tick.get() > 5000 && now - lastDump > 20000) {
+                                            // मेन थ्रेड खाली बैठी हो (संदेश का इंतज़ार) तो वह अटकी नहीं है
+                                            val top = android.os.Looper.getMainLooper().thread.stackTrace.firstOrNull()
+                                            if (top != null && top.methodName == "nativePollOnce") {
+                                                tick.set(now)
+                                                continue
+                                            }
                                             lastDump = now
                                             val sb = StringBuilder("=== HANG $now | $proc | मेन थ्रेड 5 सेकंड से अटकी\n")
                                             for ((t, st) in Thread.getAllStackTraces()) {
