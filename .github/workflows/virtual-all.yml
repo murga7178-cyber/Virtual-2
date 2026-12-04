@@ -708,6 +708,59 @@ jobs:
                 }
             }
 
+            // WebView error पर केवल reload न करें: इंटरनेट validation और DNS की वजह भी रिकॉर्ड करें।
+            // यह जाँच अलग thread में है; login request या WebView traffic को intercept नहीं करती।
+            private static void logWebNetworkState(final android.app.Activity a, final String pageUrl) {
+                try {
+                    final String host = new java.net.URL(pageUrl).getHost();
+                    new Thread(new Runnable() {
+                        public void run() {
+                            try {
+                                android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                                        a.getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+                                if (cm == null) {
+                                    log("WEB_NET", "ConnectivityManager unavailable");
+                                    return;
+                                }
+                                android.net.Network n = cm.getActiveNetwork();
+                                if (n == null) {
+                                    log("WEB_NET", "no active network; host=" + host);
+                                    return;
+                                }
+                                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                                boolean internet = caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                                boolean validated = caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                                android.net.LinkProperties lp = cm.getLinkProperties(n);
+                                StringBuilder dns = new StringBuilder();
+                                if (lp != null) {
+                                    for (java.net.InetAddress d : lp.getDnsServers()) {
+                                        if (dns.length() > 0) dns.append(",");
+                                        dns.append(d.getHostAddress());
+                                    }
+                                }
+                                log("WEB_NET", "host=" + host + " internet=" + internet
+                                        + " validated=" + validated + " dns=" + dns);
+                                try {
+                                    java.net.InetAddress[] resolved = java.net.InetAddress.getAllByName(host);
+                                    StringBuilder ips = new StringBuilder();
+                                    for (java.net.InetAddress x : resolved) {
+                                        if (ips.length() > 0) ips.append(",");
+                                        ips.append(x.getHostAddress());
+                                    }
+                                    log("WEB_DNS", host + " -> " + ips);
+                                } catch (Throwable dnsError) {
+                                    log("WEB_DNS_FAIL", host + " -> " + dnsError.getClass().getSimpleName());
+                                }
+                            } catch (Throwable t) {
+                                log("WEB_NET_FAIL", t.getClass().getSimpleName());
+                            }
+                        }
+                    }, "VAPP-WebNetworkCheck").start();
+                } catch (Throwable t) {
+                    log("WEB_NET_FAIL", "URL parse: " + t.getClass().getSimpleName());
+                }
+            }
+
             private static void checkWeb(android.app.Activity a, android.webkit.WebView w, int[] st) {
                 String url;
                 String title;
@@ -725,6 +778,7 @@ jobs:
                     return;
                 }
                 log("WEB_ERROR", (url == null ? "" : url) + " | " + (title == null ? "" : title));
+                if (url != null && url.startsWith("https://")) logWebNetworkState(a, url);
                 if (st[1] == 0) {
                     android.widget.Toast.makeText(a, "\u0935\u0947\u092c\u0938\u093e\u0907\u091f \u0928\u0939\u0940\u0902 \u0916\u0941\u0932\u0940 (\u0907\u0902\u091f\u0930\u0928\u0947\u091f/\u0938\u0930\u094d\u0935\u0930 \u0915\u0940 \u0926\u093f\u0915\u094d\u0915\u0924)\u0964 \u0926\u094b\u092c\u093e\u0930\u093e \u0915\u094b\u0936\u093f\u0936 \u0915\u0930 \u0930\u0939\u0947 \u0939\u0948\u0902\u2026", android.widget.Toast.LENGTH_LONG).show();
                 }
