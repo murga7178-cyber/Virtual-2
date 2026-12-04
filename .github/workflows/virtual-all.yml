@@ -1686,7 +1686,8 @@ jobs:
                     "🧹 डेटा साफ़ करें (ID/लॉगिन बचाकर)",
                     "🛠 कॉपी रिपेयर (खुलकर बंद हो रही कॉपी)",
                     "📊 स्टोरेज: किस कॉपी में कितना",
-                    "💾 बैकअप / रिस्टोर (अनइंस्टॉल से पहले)"
+                    "💾 बैकअप / रिस्टोर (अनइंस्टॉल से पहले)",
+                    "🔵 Facebook लॉगिन के लिए जोड़ें (इसी कॉपी में)"
                 )
                 AlertDialog.Builder(this)
                     .setTitle(app.name)
@@ -1707,6 +1708,7 @@ jobs:
                             10 -> showRepairMenu(app)
                             11 -> showStorage(app)
                             12 -> showBackupMenu(app)
+                            13 -> startAddFacebook(app)
                         }
                     }
                     .setNegativeButton("बंद करें", null)
@@ -2018,6 +2020,72 @@ jobs:
                     .setNegativeButton("रहने दें", null)
                     .show()
             }
+
+            // ---------- Facebook को इसी कॉपी में जोड़ना (लॉगिन कॉपी के अंदर ही पूरा हो) ----------
+            private fun startAddFacebook(app: AppInfo) {
+                if (liveCopyIds(app).isEmpty()) {
+                    Toast.makeText(this, "इस ऐप की कोई कॉपी अभी बनी नहीं है", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                pickCopy(app) { c -> addFacebook(app, c) }
+            }
+
+            private fun addFacebook(app: AppInfo, copy: Int) {
+                val fb = "com.facebook.katana"
+                try {
+                    packageManager.getPackageInfo(fb, 0)
+                } catch (e: Throwable) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Facebook फ़ोन में नहीं है")
+                        .setMessage("पहले असली Facebook ऐप फ़ोन में इंस्टॉल करें (उसमें लॉगिन ज़रूरी नहीं)। फिर यही विकल्प दोबारा चुनें।")
+                        .setPositiveButton("ठीक है", null)
+                        .show()
+                    return
+                }
+                Toast.makeText(this, "Facebook जोड़ रहे हैं...", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val report = StringBuilder()
+                    var added = false
+                    try {
+                        val r = BlackBoxCore.get().installPackageAsUser(fb, copy)
+                        val (ok, msg) = describeResult(r)
+                        if (ok == false) {
+                            report.append("❌ Facebook जुड़ा नहीं: ").append(msg).append("\n")
+                        } else {
+                            added = true
+                            report.append("✅ Facebook, कॉपी ").append(copy + 1).append(" में जुड़ गया\n")
+                            val ids = IdentityStore.exportIdentity(applicationContext, IdentityStore.key(app.packageName, copy))
+                            IdentityStore.importIdentity(applicationContext, fb, copy, ids)
+                            report.append("🆔 Facebook को ").append(app.name).append(" वाली ही नकली ID (IMEI वग़ैरह) दी\n")
+                        }
+                    } catch (e: Throwable) {
+                        report.append("❌ ").append(e.javaClass.simpleName).append(": ").append(e.message).append("\n")
+                    }
+                    if (added) {
+                        report.append("\nअब Facebook खोलकर इसी कॉपी में अपनी ID से लॉगिन कर लें। फिर ").append(app.name).append(" में \"Facebook से लॉगिन\" दबाएँ।")
+                    }
+                    val text = report.toString()
+                    runOnUiThread {
+                        adapter.notifyDataSetChanged()
+                        val b = AlertDialog.Builder(this)
+                            .setTitle("Facebook: कॉपी " + (copy + 1))
+                            .setMessage(text)
+                            .setNegativeButton("बंद करें", null)
+                        if (added) {
+                            b.setPositiveButton("▶ Facebook खोलें") { _, _ ->
+                                Thread {
+                                    try {
+                                        BlackBoxCore.get().launchApk(fb, copy)
+                                    } catch (e: Throwable) {
+                                    }
+                                }.start()
+                            }
+                        }
+                        b.show()
+                    }
+                }.start()
+            }
+
 
             private fun addGms(space: Int) {
                 Toast.makeText(this, "Google Play Services जोड़ रहे हैं...", Toast.LENGTH_SHORT).show()
