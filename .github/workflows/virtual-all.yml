@@ -1914,7 +1914,7 @@ jobs:
                     "🛠 कॉपी रिपेयर (खुलकर बंद हो रही कॉपी)",
                     "📊 स्टोरेज: किस कॉपी में कितना",
                     "💾 बैकअप / रिस्टोर (अनइंस्टॉल से पहले)",
-                    "🔵 Facebook लॉगिन के लिए जोड़ें (इसी कॉपी में)"
+                    "🔵 Facebook / Facebook Lite लॉगिन के लिए जोड़ें (इसी कॉपी में)"
                 )
                 AlertDialog.Builder(this)
                     .setTitle(app.name)
@@ -2130,6 +2130,7 @@ jobs:
                         // हर कॉपी में Google Play Services पक्की करो (फ़ोन में हो तो)
                         GmsEnsure.ensure(applicationContext, copy)
                         val installed = BlackBoxCore.get().installPackageAsUser(app.packageName, copy)
+                        val (instOk, instMsg) = describeResult(installed)
                         // हमेशा शुरू से खुले: पुरानी चलती कॉपी/विंडो हो तो पहले बंद
                         try {
                             OpenLock.closeProxyTasks(applicationContext)
@@ -2140,11 +2141,19 @@ jobs:
                         }
                         val launched = BlackBoxCore.get().launchApk(app.packageName, copy)
                         runOnUiThread {
-                            Toast.makeText(
-                                this,
-                                "कॉपी ${copy + 1}: install=$installed, launch=$launched",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            if (instOk == false || launched == false) {
+                                // false आया: कारण (32/64-bit वग़ैरह) और इंटरनेट की हल्की जानकारी दिखाओ
+                                val why = if (instOk == false) failReason(app.packageName, instMsg)
+                                else (abiHint(app.packageName)
+                                    ?: "ऐप खुल नहीं पाया, कारण साफ़ नहीं मिला। मेन्यू में \"App Startup Analysis\" से क्रैश/लॉग देखें।")
+                                showFailDialog(app.name + ": कॉपी " + (copy + 1), why)
+                            } else {
+                                Toast.makeText(
+                                    this,
+                                    "कॉपी ${copy + 1}: install=$installed, launch=$launched",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                     } catch (e: Throwable) {
                         val report = "${e.javaClass.name}: ${e.message}\n\n" +
@@ -2296,27 +2305,49 @@ jobs:
             }
 
             // ---------- Facebook को इसी कॉपी में जोड़ना (लॉगिन कॉपी के अंदर ही पूरा हो) ----------
+            // Facebook और Facebook Lite, दोनों में से जो फ़ोन में मिले
+            private val FB_APPS = listOf(
+                "com.facebook.katana" to "Facebook",
+                "com.facebook.lite" to "Facebook Lite"
+            )
+
             private fun startAddFacebook(app: AppInfo) {
                 if (liveCopyIds(app).isEmpty()) {
                     Toast.makeText(this, "इस ऐप की कोई कॉपी अभी बनी नहीं है", Toast.LENGTH_SHORT).show()
                     return
                 }
-                pickCopy(app) { c -> addFacebook(app, c) }
-            }
-
-            private fun addFacebook(app: AppInfo, copy: Int) {
-                val fb = "com.facebook.katana"
-                try {
-                    packageManager.getPackageInfo(fb, 0)
-                } catch (e: Throwable) {
+                val installed = FB_APPS.filter { (pkg, _) ->
+                    try {
+                        packageManager.getPackageInfo(pkg, 0)
+                        true
+                    } catch (e: Throwable) {
+                        false
+                    }
+                }
+                if (installed.isEmpty()) {
                     AlertDialog.Builder(this)
                         .setTitle("Facebook फ़ोन में नहीं है")
-                        .setMessage("पहले असली Facebook ऐप फ़ोन में इंस्टॉल करें (उसमें लॉगिन ज़रूरी नहीं)। फिर यही विकल्प दोबारा चुनें।")
+                        .setMessage("पहले असली Facebook या Facebook Lite ऐप फ़ोन में इंस्टॉल करें (उसमें लॉगिन ज़रूरी नहीं)। फिर यही विकल्प दोबारा चुनें।")
                         .setPositiveButton("ठीक है", null)
                         .show()
                     return
                 }
-                Toast.makeText(this, "Facebook जोड़ रहे हैं...", Toast.LENGTH_SHORT).show()
+                pickCopy(app) { c ->
+                    if (installed.size == 1) {
+                        addFacebook(app, c, installed[0].first, installed[0].second)
+                    } else {
+                        val names = installed.map { it.second }.toTypedArray()
+                        AlertDialog.Builder(this)
+                            .setTitle("कौन-सा जोड़ें? (कॉपी " + (c + 1) + ")")
+                            .setItems(names) { _, w -> addFacebook(app, c, installed[w].first, installed[w].second) }
+                            .setNegativeButton("रहने दें", null)
+                            .show()
+                    }
+                }
+            }
+
+            private fun addFacebook(app: AppInfo, copy: Int, fb: String, fbName: String) {
+                Toast.makeText(this, fbName + " जोड़ रहे हैं...", Toast.LENGTH_SHORT).show()
                 Thread {
                     val report = StringBuilder()
                     var added = false
@@ -2324,29 +2355,29 @@ jobs:
                         val r = BlackBoxCore.get().installPackageAsUser(fb, copy)
                         val (ok, msg) = describeResult(r)
                         if (ok == false) {
-                            report.append("❌ Facebook जुड़ा नहीं: ").append(msg).append("\n")
+                            report.append("❌ ").append(fbName).append(" जुड़ा नहीं: ").append(failReason(fb, msg)).append("\n").append(netNote())
                         } else {
                             added = true
-                            report.append("✅ Facebook, कॉपी ").append(copy + 1).append(" में जुड़ गया\n")
+                            report.append("✅ ").append(fbName).append(", कॉपी ").append(copy + 1).append(" में जुड़ गया\n")
                             val ids = IdentityStore.exportIdentity(applicationContext, IdentityStore.key(app.packageName, copy))
                             IdentityStore.importIdentity(applicationContext, fb, copy, ids)
-                            report.append("🆔 Facebook को ").append(app.name).append(" वाली ही नकली ID (IMEI वग़ैरह) दी\n")
+                            report.append("🆔 ").append(fbName).append(" को ").append(app.name).append(" वाली ही नकली ID (IMEI वग़ैरह) दी\n")
                         }
                     } catch (e: Throwable) {
                         report.append("❌ ").append(e.javaClass.simpleName).append(": ").append(e.message).append("\n")
                     }
                     if (added) {
-                        report.append("\nअब Facebook खोलकर इसी कॉपी में अपनी ID से लॉगिन कर लें। फिर ").append(app.name).append(" में \"Facebook से लॉगिन\" दबाएँ।")
+                        report.append("\nअब ").append(fbName).append(" खोलकर इसी कॉपी में अपनी ID से लॉगिन कर लें। फिर ").append(app.name).append(" में \"Facebook से लॉगिन\" दबाएँ।")
                     }
                     val text = report.toString()
                     runOnUiThread {
                         adapter.notifyDataSetChanged()
                         val b = AlertDialog.Builder(this)
-                            .setTitle("Facebook: कॉपी " + (copy + 1))
+                            .setTitle(fbName + ": कॉपी " + (copy + 1))
                             .setMessage(text)
                             .setNegativeButton("बंद करें", null)
                         if (added) {
-                            b.setPositiveButton("▶ Facebook खोलें") { _, _ ->
+                            b.setPositiveButton("▶ " + fbName + " खोलें") { _, _ ->
                                 Thread {
                                     try {
                                         BlackBoxCore.get().launchApk(fb, copy)
@@ -2420,6 +2451,96 @@ jobs:
                 } catch (e: Throwable) {
                     Pair(null, r.toString())
                 }
+            }
+
+            // BlackBox के अंग्रेज़ी संदेश को साफ़ हिंदी कारण में बदलो
+            private fun failReason(pkg: String, msg: String): String {
+                val m = msg.lowercase()
+                return when {
+                    m.contains("does not support 32-bit") ->
+                        "यह ऐप सिर्फ़ 32-bit का है, पर यह वर्चुअल ऐप 64-bit चलता है, इसलिए 32-bit ऐप नहीं चल सकता। इसका 64-bit (arm64-v8a) वाला वर्ज़न डालें।"
+                    m.contains("does not support 64-bit") ->
+                        "यह ऐप सिर्फ़ 64-bit का है, पर यह वर्चुअल ऐप 32-bit चलता है, इसलिए 64-bit ऐप नहीं चल सकता।"
+                    m.contains("getpackagearchiveinfo") ->
+                        "ऐप की APK फ़ाइल पढ़ी नहीं जा सकी (फ़ाइल ख़राब हो सकती है)।"
+                    m.contains("parser apk") ->
+                        "APK पढ़ने में गड़बड़ी हुई। फ़ाइल ख़राब या Split APK हो सकती है।"
+                    m.contains("install apk error") ->
+                        "ऐप वर्चुअल स्पेस में लिखा नहीं जा सका (स्टोरेज या permission की दिक्कत)।"
+                    m.contains("recursion") ->
+                        "वर्चुअल ऐप अपने अंदर खुद को नहीं चला सकता।"
+                    else -> abiHint(pkg) ?: (if (msg.isBlank()) "कारण साफ़ नहीं मिला।" else msg)
+                }
+            }
+
+            // फ़ोन में लगे ऐप की APK में 32-bit / 64-bit फ़ाइलें देखकर बताओ कि बेमेल है या नहीं
+            private fun abiHint(pkg: String): String? {
+                return try {
+                    val ai = packageManager.getApplicationInfo(pkg, 0)
+                    val files = ArrayList<String>()
+                    ai.sourceDir?.let { files.add(it) }
+                    ai.splitSourceDirs?.let { files.addAll(it) }
+                    var has64 = false
+                    var has32 = false
+                    for (f in files) {
+                        val fname = java.io.File(f).name
+                        if (fname.contains("arm64_v8a")) has64 = true
+                        if (fname.contains("armeabi_v7a")) has32 = true
+                        var z: java.util.zip.ZipFile? = null
+                        try {
+                            z = java.util.zip.ZipFile(f)
+                            val en = z.entries()
+                            while (en.hasMoreElements()) {
+                                val nm = en.nextElement().name
+                                if (nm.startsWith("lib/arm64-v8a")) has64 = true
+                                else if (nm.startsWith("lib/armeabi")) has32 = true
+                            }
+                        } catch (e: Throwable) {
+                        } finally {
+                            try { z?.close() } catch (e: Throwable) { }
+                        }
+                    }
+                    val host64 = BlackBoxCore.is64Bit()
+                    if (host64 && has32 && !has64) {
+                        "यह ऐप सिर्फ़ 32-bit का है, पर यह वर्चुअल ऐप 64-bit चलता है, इसलिए 32-bit ऐप नहीं चल सकता। इसका 64-bit (arm64-v8a) वाला वर्ज़न डालें।"
+                    } else if (!host64 && has64 && !has32) {
+                        "यह ऐप सिर्फ़ 64-bit का है, पर यह वर्चुअल ऐप 32-bit चलता है, इसलिए 64-bit ऐप नहीं चल सकता।"
+                    } else {
+                        null
+                    }
+                } catch (e: Throwable) {
+                    null
+                }
+            }
+
+            // इंटरनेट में दिक्कत हो तभी एक हल्की लाइन; ठीक हो तो कुछ नहीं
+            private fun netNote(): String {
+                return try {
+                    val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                    val n = cm.activeNetwork
+                    val caps = if (n != null) cm.getNetworkCapabilities(n) else null
+                    when {
+                        caps == null ->
+                            "\n🌐 इंटरनेट: फ़ोन में कोई नेटवर्क जुड़ा नहीं है (WiFi/मोबाइल डेटा चालू करें)।"
+                        !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ->
+                            "\n🌐 इंटरनेट: नेटवर्क जुड़ा है, पर उसमें इंटरनेट नहीं है।"
+                        !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ->
+                            "\n🌐 इंटरनेट: नेटवर्क जुड़ा है, पर इंटरनेट चलता नहीं दिख रहा (WiFi/डेटा जाँचें)।"
+                        else -> ""
+                    }
+                } catch (e: Throwable) {
+                    ""
+                }
+            }
+
+            private fun showFailDialog(title: String, reason: String) {
+                val text = "❌ कारण: " + reason + netNote()
+                AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setMessage(text)
+                    .setPositiveButton("Copy") { _, _ -> copyToClip("FailReason", text) }
+                    .setNegativeButton("बंद करें", null)
+                    .show()
             }
 
             // ===== डेटा साफ़ (ID/लॉगिन बचाकर) और कॉपी रिपेयर =====
