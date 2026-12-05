@@ -417,6 +417,17 @@ jobs:
                         String host = d.getHost();
                         if ("market".equals(sc)) return true;
                         if (host != null && (host.equals("play.google.com") || host.equals("market.android.com"))) return true;
+                // ब्राउज़र/Custom Tab में Facebook का लॉगिन पेज खुलने मत दो (m.facebook.com/.../dialog/oauth, login)
+                if (android.content.Intent.ACTION_VIEW.equals(intent.getAction()) && host != null) {
+                    String fh = host.toLowerCase();
+                    if (fh.equals("facebook.com") || fh.endsWith(".facebook.com")) {
+                        String fp = String.valueOf(d.getPath()).toLowerCase();
+                        if (fp.contains("oauth") || fp.contains("login") || fp.contains("dialog")) {
+                            log("FB_WEB_LOGIN_BLOCKED", String.valueOf(d));
+                            return true;
+                        }
+                    }
+                }
                     }
                 } catch (Throwable ignored) {
                 }
