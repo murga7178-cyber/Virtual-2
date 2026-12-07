@@ -434,6 +434,32 @@ jobs:
                 return false;
             }
 
+            // Android 11+ का getInstallSourceInfo: असली जवाब (फ़ोन में ऐप कहाँ से लगा) की जगह "Play Store से इंस्टॉल" दिखाओ
+            public static Object fixInstallSource(Object r) {
+                try {
+                    if (r == null) return null;
+                    String store = "com.android.vending";
+                    vappSetField(r, "mInstallingPackageName", store);
+                    vappSetField(r, "mInitiatingPackageName", store);
+                    vappSetField(r, "mOriginatingPackageName", null);
+                    vappSetField(r, "mUpdateOwnerPackageName", null);
+                    vappSetField(r, "mInitiatingPackageSigningInfo", null);
+                } catch (Throwable t) {
+                    log("INSTALL_SOURCE", "fix failed " + t);
+                }
+                return r;
+            }
+
+            private static void vappSetField(Object o, String name, Object v) {
+                try {
+                    java.lang.reflect.Field f = o.getClass().getDeclaredField(name);
+                    f.setAccessible(true);
+                    f.set(o, v);
+                } catch (Throwable t) {
+                    log("INSTALL_SOURCE", name + " not set: " + t);
+                }
+            }
+
             // वर्चुअल ऐप से खुलने वाली हर स्क्रीन उसी विंडो (task) में रहे: "नया task / नई विंडो" वाले झंडे हटाओ
             public static void stripNewTask(android.content.Intent intent) {
                 try {
@@ -1093,6 +1119,34 @@ jobs:
                 print('EARLY START PATCH SKIPPED: file not found')
         except Exception as e:
             print('EARLY START PATCH SKIPPED:', e)
+
+        # 5d) Android 11+ का getInstallSourceInfo भी Play Store दिखाए (best effort; न मिले तो बिना रुके आगे बढ़ो)
+        try:
+            ip = 'IPackageManagerProxy.java'
+            if not os.path.exists(ip):
+                print('INSTALL SOURCE PATCH SKIPPED: file not found')
+            else:
+                ps = open(ip, encoding='utf-8').read()
+                anchor = '@ProxyMethod("getInstallerPackageName")'
+                if 'GetInstallSourceInfo' in ps:
+                    print('INSTALL SOURCE PATCH SKIPPED: already present')
+                elif ps.count(anchor) != 1:
+                    print('INSTALL SOURCE PATCH SKIPPED: anchor found %d' % ps.count(anchor))
+                else:
+                    cls = ('@ProxyMethod("getInstallSourceInfo")\n'
+                           '    public static class GetInstallSourceInfo extends MethodHook {\n'
+                           '        @Override\n'
+                           '        protected Object hook(Object who, Method method, Object[] args) throws Throwable {\n'
+                           '            MethodParameterUtils.replaceFirstAppPkg(args);\n'
+                           '            Object r = method.invoke(who, args);\n'
+                           '            return top.niunaijun.blackbox.fake.service.FakeIds.fixInstallSource(r);\n'
+                           '        }\n'
+                           '    }\n\n'
+                           '    ')
+                    open(ip, 'w', encoding='utf-8').write(ps.replace(anchor, cls + anchor, 1))
+                    print('INSTALL SOURCE PATCH APPLIED in', ip)
+        except Exception as e:
+            print('INSTALL SOURCE PATCH SKIPPED:', e)
 
         # 5c) कॉपी 1 में भी असली /sdcard/Pictures न दिखे: Pictures को redirect से बाहर रखने वाला अपवाद हटाओ (न मिले तो बिना रुके आगे बढ़ो)
         try:
