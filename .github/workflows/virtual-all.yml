@@ -434,6 +434,45 @@ jobs:
                 return false;
             }
 
+            // Facebook ऐप के बारे में ऐप ने जो भी पूछा (पैकेज/स्क्रीन/प्रोवाइडर) और जवाब क्या मिला, उसका रिकॉर्ड
+            public static void traceFb(java.lang.reflect.Method m, Object[] args, Object res) {
+                try {
+                    if (m == null || args == null) return;
+                    String tag = null;
+                    for (Object a : args) {
+                        if (a instanceof CharSequence || a instanceof android.content.Intent
+                                || a instanceof android.content.ComponentName || a instanceof android.net.Uri) {
+                            String s = String.valueOf(a);
+                            String low = s.toLowerCase();
+                            int i = low.indexOf("com.facebook");
+                            if (i < 0) i = low.indexOf("katana");
+                            if (i >= 0) {
+                                tag = s.substring(i, Math.min(s.length(), i + 34));
+                                break;
+                            }
+                        }
+                    }
+                    if (tag == null) return;
+                    String r;
+                    if (res == null) {
+                        r = "null";
+                    } else if (res instanceof java.util.List) {
+                        r = "list" + ((java.util.List) res).size();
+                    } else if (res instanceof Throwable) {
+                        r = "EXC " + res.getClass().getSimpleName();
+                    } else {
+                        r = res.getClass().getSimpleName();
+                        try {
+                            Object lst = res.getClass().getMethod("getList").invoke(res);
+                            if (lst instanceof java.util.List) r = r + ((java.util.List) lst).size();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    log("FB_ASK", m.getName() + "(" + tag + ") -> " + r);
+                } catch (Throwable ignored) {
+                }
+            }
+
             // Android 11+ का getInstallSourceInfo: असली जवाब (फ़ोन में ऐप कहाँ से लगा) की जगह "Play Store से इंस्टॉल" दिखाओ
             public static Object fixInstallSource(Object r) {
                 try {
@@ -1196,7 +1235,14 @@ jobs:
                 cs = open(cp, encoding='utf-8').read()
                 repl2 = ('public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {\n'
                          '        top.niunaijun.blackbox.fake.service.FakeIds.fixBroadcastUser(method, args);\n'
-                         '        Object vappResult = vappInvokeOrig(proxy, method, args);\n'
+                         '        Object vappResult;\n'
+                         '        try {\n'
+                         '            vappResult = vappInvokeOrig(proxy, method, args);\n'
+                         '        } catch (Throwable vappT) {\n'
+                         '            top.niunaijun.blackbox.fake.service.FakeIds.traceFb(method, args, vappT);\n'
+                         '            throw vappT;\n'
+                         '        }\n'
+                         '        top.niunaijun.blackbox.fake.service.FakeIds.traceFb(method, args, vappResult);\n'
                          '        if (method != null && "getAddress".equals(method.getName()) && vappResult instanceof String) {\n'
                          '            return top.niunaijun.blackbox.fake.service.FakeIds.fixBtAddress((String) vappResult);\n'
                          '        }\n'
@@ -1523,7 +1569,7 @@ jobs:
                 for ((k, n) in counts) {
                     val kind = k.substringBefore('|')
                     val name = k.substringAfter('|')
-                    val label = if (kind == "PHONE") "📞 फ़ोन ID माँगी" else if (kind == "BIND") "🔗 दूसरी सेवा से जुड़ा" else if (kind == "BIND_BLOCKED") "🚫 रोका गया" else "⚙️ सेटिंग पढ़ी"
+                    val label = if (kind == "PHONE") "📞 फ़ोन ID माँगी" else if (kind == "BIND") "🔗 दूसरी सेवा से जुड़ा" else if (kind == "BIND_BLOCKED") "🚫 रोका गया" else if (kind == "FB_ASK") "🔵 Facebook के बारे में पूछा" else if (kind == "FB_WEB_LOGIN_BLOCKED") "🚫 ब्राउज़र लॉगिन रोका" else "⚙️ सेटिंग पढ़ी"
                     sb.append("• $label: $name ($n बार चलाने में, आख़िरी ${fmt.format(Date(last[k] ?: 0L))})\n")
                 }
                 sb.append("\nनोट: यह सिर्फ़ वही दिखाता है जो BlackBox पकड़ पाता है। विज्ञापन ID Google Play Services से आती है, वह यहाँ नहीं दिखेगी।\n")
